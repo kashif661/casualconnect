@@ -1,0 +1,27 @@
+# Python environment
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# outputs / model checkpoints
+outputs/
+*.pt
+*.safetensors
+*.bin
+*.pkl
+*.faiss
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# cache/logs
+.cache/
+*.log
+.DS_Store
