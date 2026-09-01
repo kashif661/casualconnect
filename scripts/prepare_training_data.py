@@ -90,7 +90,7 @@ def make_target(example: Dict, dataset_name: str) -> str:
         )
 
     if gold_expl and str(gold_expl).strip():
-        return f"{str(gold_expl).strip()}\n\nFinal answer: {gold_answer}"
+        return f"Final answer: {gold_answer}\n\nExplanation:\n{str(gold_expl).strip()}"
     return f"Final answer: {gold_answer}"
 
 

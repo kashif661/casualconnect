@@ -115,7 +115,7 @@ def main():
         cfg.model_name,
         device_map="auto",
         load_in_4bit=True,
-        torch_dtype=training_dtype,
+        dtype=training_dtype,
     )
     model.config.use_cache = False
 

@@ -18,6 +18,15 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(extract_prediction("ecqa", "Reasoning.\nFinal answer: D"), "D")
         self.assertEqual(extract_prediction("cladder", "Final answer: no"), "no")
 
+    def test_declared_answer_fallbacks(self):
+        self.assertEqual(extract_prediction("ecqa", "The best answer is B."), "B")
+        self.assertEqual(
+            extract_prediction("copa", "The correct choice is option 1."), "choice1"
+        )
+        self.assertEqual(
+            extract_prediction("cladder", "The correct answer is yes."), "yes"
+        )
+
     def test_summary(self):
         metrics = summarize_predictions(
             [

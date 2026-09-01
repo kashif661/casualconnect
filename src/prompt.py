@@ -31,7 +31,9 @@ Retrieved Knowledge:
 User Query:
 {user_query}
 
-Write a detailed answer in natural language.
+Output format (mandatory):
+- Put the concise answer on the first line exactly as: "Final answer: <answer>"
+- Then provide the detailed causal explanation in natural language.
 """.strip()
 
     return prompt

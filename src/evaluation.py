@@ -44,9 +44,25 @@ def extract_prediction(dataset: str, output: str) -> Optional[str]:
             return normalized
 
     if dataset == "copa":
+        declared = re.findall(
+            r"\b(?:best|correct|final)\s+(?:answer|choice)\s*(?:is|:)\s*"
+            r"(?:choice|option)?\s*([12])\b",
+            output,
+            re.IGNORECASE,
+        )
+        if declared:
+            return f"choice{declared[-1]}"
         matches = re.findall(r"\b(?:choice|option)\s*([12])\b", output, re.IGNORECASE)
         return f"choice{matches[-1]}" if matches else None
     if dataset == "ecqa":
+        declared = re.findall(
+            r"\b(?:best|correct|final)\s+answer\s*(?:is|:)\s*"
+            r"(?:choice|option)?\s*([A-E])\b",
+            output,
+            re.IGNORECASE,
+        )
+        if declared:
+            return declared[-1].upper()
         matches = re.findall(
             r"(?:^|\n)\s*(?:answer\s*:\s*)?(?:choice\s*)?([A-E])(?:\s|$|[.)])",
             output,
@@ -54,6 +70,13 @@ def extract_prediction(dataset: str, output: str) -> Optional[str]:
         )
         return matches[-1].upper() if matches else None
     if dataset == "cladder":
+        declared = re.findall(
+            r"\b(?:final|correct)\s+answer\s*(?:is|:)\s*(yes|no)\b",
+            output,
+            re.IGNORECASE,
+        )
+        if declared:
+            return declared[-1].lower()
         matches = re.findall(
             r"(?:^|\n)\s*(?:answer\s*:\s*)?(yes|no)\b", output, re.IGNORECASE
         )

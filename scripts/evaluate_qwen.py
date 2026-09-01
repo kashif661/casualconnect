@@ -25,6 +25,13 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from src.evaluation import extract_prediction, normalize_label, summarize_predictions
 
 
+VALID_LABEL_TEXT = {
+    "copa": "choice1 or choice2",
+    "ecqa": "A, B, C, D, or E",
+    "cladder": "yes or no",
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluate Qwen on prepared validation data")
     parser.add_argument("--model", default="Qwen/Qwen2.5-7B-Instruct")
@@ -74,7 +81,7 @@ def load_model(args: argparse.Namespace):
     if not torch.cuda.is_available():
         raise RuntimeError("Evaluation of Qwen 7B requires a CUDA GPU")
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    kwargs = {"device_map": "auto", "torch_dtype": dtype}
+    kwargs = {"device_map": "auto", "dtype": dtype}
     if not args.no_4bit:
         kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
@@ -88,6 +95,10 @@ def load_model(args: argparse.Namespace):
             raise FileNotFoundError(f"Adapter directory not found: {args.adapter}")
         model = PeftModel.from_pretrained(model, args.adapter)
     model.eval()
+    model.generation_config.temperature = None
+    model.generation_config.top_p = None
+    model.generation_config.top_k = None
+    model.generation_config.do_sample = False
     return model
 
 
@@ -125,7 +136,18 @@ def main() -> None:
     for batch_index, batch in enumerate(batched(rows, args.batch_size), start=1):
         rendered = [
             tokenizer.apply_chat_template(
-                [{"role": "user", "content": row["prompt"]}],
+                [
+                    {
+                        "role": "user",
+                        "content": (
+                            row["prompt"]
+                            + "\n\nEvaluation requirement: The first line must be exactly "
+                            + "'Final answer: <label>'. Valid labels for this task are: "
+                            + VALID_LABEL_TEXT[row["dataset"]]
+                            + ". Put the explanation only after that first line."
+                        ),
+                    }
+                ],
                 tokenize=False,
                 add_generation_prompt=True,
             )
