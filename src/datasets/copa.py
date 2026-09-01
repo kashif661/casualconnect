@@ -39,7 +39,8 @@ def load_copa(split: str = "train") -> List[Dict]:
       {id, query, gold_answer, gold_explanation}
 
     COPA dataset on Hugging Face is typically: super_glue / copa
-    Label convention: 0 -> choice1, 1 -> choice2
+    Label convention: 0 -> choice1, 1 -> choice2. Public test examples
+    use -1 and are therefore exported without a gold answer.
     """
     ds = load_dataset("super_glue", "copa", split=split)
 
@@ -49,9 +50,13 @@ def load_copa(split: str = "train") -> List[Dict]:
         question = ex["question"]  # "cause" or "effect" style question text
         choice1 = ex["choice1"]
         choice2 = ex["choice2"]
-        label = ex["label"]  # 0 or 1
-
-        gold_answer = "choice1" if int(label) == 0 else "choice2"
+        label = int(ex["label"])  # 0 or 1; public test labels are -1
+        if label == 0:
+            gold_answer = "choice1"
+        elif label == 1:
+            gold_answer = "choice2"
+        else:
+            gold_answer = ""
         query = _format_query(premise, question, choice1, choice2)
 
         ex_id = ex.get("idx")

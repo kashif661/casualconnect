@@ -26,12 +26,7 @@ def save_split(split: str):
 
 
 def main():
-    # CLadder HF source you loaded may only expose "train"
-    for split in ["train", "validation", "test"]:
-        try:
-            save_split(split)
-        except Exception as e:
-            print(f"[SKIP] split='{split}' could not be exported: {e}")
+    save_split("all")
 
 
 if __name__ == "__main__":

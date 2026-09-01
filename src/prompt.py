@@ -15,8 +15,8 @@ Your goal:
 Answer the user query with detailed causal reasoning.
 
 Grounding requirement (critical):
-- You may ONLY present claims as facts if they are supported by the Retrieved Knowledge below.
-- If you think another cause is plausible but NOT in Retrieved Knowledge, you MUST label it exactly as:
+- You may present claims as facts only when supported by the user-provided context or Retrieved Knowledge.
+- If another cause is plausible but unsupported by either source, label it exactly as:
   "Hypothesis (not supported by retrieved knowledge): ..."
 
 Reasoning guidance (use internally):

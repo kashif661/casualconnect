@@ -3,7 +3,8 @@ import os
 import sys
 import json
 import random
-from typing import Dict, List, Tuple
+from collections import defaultdict
+from typing import Dict, List, Set, Tuple
 
 # --- Make project root importable so "import src" works ---
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -64,32 +65,33 @@ def load_kb_from_metadata() -> object:
     return kb
 
 
+EXPECTED_LABELS = {
+    "copa": {"choice1", "choice2"},
+    "ecqa": {"A", "B", "C", "D", "E"},
+    "cladder": {"yes", "no"},
+}
+
+
 def make_target(example: Dict, dataset_name: str) -> str:
     """
     Training target text (what the model should output).
 
-    - ECQA: use gold_explanation as the main supervision signal.
-      (Optionally include the gold answer too, if present.)
-    - COPA/CLadder: weak supervision (they usually don't provide explanations).
-      We'll keep the target minimal to avoid injecting wrong explanations.
+    Explanations are used when the source dataset provides them. Every target
+    ends in a machine-parseable ``Final answer:`` line for evaluation.
     """
     gold_answer = (example.get("gold_answer") or "").strip()
     gold_expl = example.get("gold_explanation")
 
-    if dataset_name == "ecqa":
-        # Best: teach explanation; optionally nudge answer
-        if gold_expl and str(gold_expl).strip():
-            if gold_answer:
-                return f"{gold_expl.strip()}\n\nFinal answer: {gold_answer}"
-            return gold_expl.strip()
-        # Fallback if explanation missing
-        return f"Final answer: {gold_answer}" if gold_answer else ""
+    expected = EXPECTED_LABELS[dataset_name]
+    if gold_answer not in expected:
+        raise ValueError(
+            f"Invalid {dataset_name} label {gold_answer!r} for example "
+            f"{example.get('id', '<unknown>')}. Expected one of {sorted(expected)}."
+        )
 
-    # Weak supervision for causal-choice datasets:
-    # Keep it as a short "final answer" label only.
-    if gold_answer:
-        return f"Final answer: {gold_answer}"
-    return ""
+    if gold_expl and str(gold_expl).strip():
+        return f"{str(gold_expl).strip()}\n\nFinal answer: {gold_answer}"
+    return f"Final answer: {gold_answer}"
 
 
 def build_pair(kb, example: Dict, dataset_name: str) -> Dict:
@@ -107,11 +109,18 @@ def build_pair(kb, example: Dict, dataset_name: str) -> Dict:
     return {
         "dataset": dataset_name,
         "id": example.get("id", ""),
+        "group_id": example.get("group_id"),
+        "gold_answer": (example.get("gold_answer") or "").strip(),
+        "gold_explanation": example.get("gold_explanation"),
         "prompt": prompt,
         "response": response,
         "meta": {
             "top_k": TOP_K,
             "retrieved": [t for (t, s) in retrieved],  # store retrieved texts for debugging
+            "story_id": example.get("story_id"),
+            "graph_id": example.get("graph_id"),
+            "rung": example.get("rung"),
+            "query_type": example.get("query_type"),
         },
     }
 
@@ -122,13 +131,66 @@ def maybe_cap(rows: List[Dict], cap: int | None) -> List[Dict]:
     return rows[:cap]
 
 
-def split_train_val(rows: List[Dict], val_ratio: float, seed: int) -> Tuple[List[Dict], List[Dict]]:
+def deduplicate_rows(rows: List[Dict], dataset_name: str) -> List[Dict]:
+    """Remove exact duplicate queries and reject contradictory supervision."""
+    seen: Dict[str, str] = {}
+    unique: List[Dict] = []
+    for row in rows:
+        query = row["query"].strip()
+        answer = (row.get("gold_answer") or "").strip()
+        if query in seen:
+            if seen[query] != answer:
+                raise ValueError(
+                    f"{dataset_name} contains the same query with conflicting "
+                    f"labels: {seen[query]!r} and {answer!r}."
+                )
+            continue
+        seen[query] = answer
+        unique.append(row)
+    return unique
+
+
+def remove_validation_overlap(
+    train_rows: List[Dict], val_rows: List[Dict], dataset_name: str
+) -> List[Dict]:
+    """Remove validation queries that are exact duplicates of training queries."""
+    train_queries: Set[str] = {row["query"].strip() for row in train_rows}
+    cleaned = [row for row in val_rows if row["query"].strip() not in train_queries]
+    removed = len(val_rows) - len(cleaned)
+    if removed:
+        print(f"Removed {removed} overlapping {dataset_name} validation examples")
+    return cleaned
+
+
+def split_train_val_by_group(
+    rows: List[Dict], val_ratio: float, seed: int
+) -> Tuple[List[Dict], List[Dict]]:
+    """Split CLadder by story/graph group to avoid template leakage."""
+    grouped: Dict[str, List[Dict]] = defaultdict(list)
+    for row in rows:
+        group_id = row.get("group_id")
+        if not group_id:
+            raise ValueError("CLadder row is missing group_id")
+        grouped[str(group_id)].append(row)
+
     rng = random.Random(seed)
-    rows = rows.copy()
-    rng.shuffle(rows)
-    n_val = max(1, int(len(rows) * val_ratio))
-    val_rows = rows[:n_val]
-    train_rows = rows[n_val:]
+    group_ids = sorted(grouped)
+    rng.shuffle(group_ids)
+    target_val_rows = max(1, round(len(rows) * val_ratio))
+    val_group_ids: Set[str] = set()
+    current = 0
+    for group_id in group_ids:
+        if current >= target_val_rows:
+            break
+        val_group_ids.add(group_id)
+        current += len(grouped[group_id])
+
+    train_rows = [row for row in rows if row["group_id"] not in val_group_ids]
+    val_rows = [row for row in rows if row["group_id"] in val_group_ids]
+    if {row["group_id"] for row in train_rows} & {
+        row["group_id"] for row in val_rows
+    }:
+        raise AssertionError("CLadder group leakage detected")
     return train_rows, val_rows
 
 
@@ -145,8 +207,20 @@ def main():
     ecqa_train = read_jsonl(os.path.join(PROJECT_ROOT, "data", "datasets", "ecqa", "train.jsonl"))
     ecqa_val = read_jsonl(os.path.join(PROJECT_ROOT, "data", "datasets", "ecqa", "validation.jsonl"))
 
-    cladder_all = read_jsonl(os.path.join(PROJECT_ROOT, "data", "datasets", "cladder", "train.jsonl"))
-    cladder_train, cladder_val = split_train_val(cladder_all, CLADDER_VAL_RATIO, SEED)
+    cladder_all = read_jsonl(os.path.join(PROJECT_ROOT, "data", "datasets", "cladder", "all.jsonl"))
+
+    copa_train = deduplicate_rows(copa_train, "COPA")
+    copa_val = deduplicate_rows(copa_val, "COPA")
+    copa_val = remove_validation_overlap(copa_train, copa_val, "COPA")
+
+    ecqa_train = deduplicate_rows(ecqa_train, "ECQA")
+    ecqa_val = deduplicate_rows(ecqa_val, "ECQA")
+    ecqa_val = remove_validation_overlap(ecqa_train, ecqa_val, "ECQA")
+
+    cladder_all = deduplicate_rows(cladder_all, "CLadder")
+    cladder_train, cladder_val = split_train_val_by_group(
+        cladder_all, CLADDER_VAL_RATIO, SEED
+    )
 
     # Optional caps for speed
     copa_train = maybe_cap(copa_train, MAX_COPA_TRAIN)
@@ -210,4 +284,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

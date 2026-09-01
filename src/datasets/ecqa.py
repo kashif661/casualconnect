@@ -57,7 +57,43 @@ def _get_gold_label(ex: Dict) -> Optional[str]:
     return None
 
 
+def _normalize_text(value: object) -> str:
+    return " ".join(str(value).strip().lower().split())
+
+
+def _get_gold_choice(ex: Dict, choices: List[Tuple[str, str]]) -> Optional[str]:
+    """Return a stable A-E label for the ECQA answer.
+
+    The tasksource/ECQA dataset stores the correct answer text in ``q_ans``
+    rather than in a generic label field.
+    """
+    raw = ex.get("q_ans")
+    if raw is not None and str(raw).strip():
+        normalized = _normalize_text(raw)
+        for label, text in choices:
+            if normalized == _normalize_text(text):
+                return label.upper()
+        if normalized.upper() in {label.upper() for label, _ in choices}:
+            return normalized.upper()
+        raise ValueError(f"ECQA q_ans does not match any option: {raw!r}")
+
+    generic = _get_gold_label(ex)
+    if generic is None:
+        return None
+    normalized = str(generic).strip().upper()
+    if normalized in {label.upper() for label, _ in choices}:
+        return normalized
+    for label, text in choices:
+        if _normalize_text(generic) == _normalize_text(text):
+            return label.upper()
+    raise ValueError(f"ECQA answer does not match any option: {generic!r}")
+
+
 def _get_explanation(ex: Dict) -> Optional[str]:
+    # tasksource/ECQA names the free-flow explanation ``taskB``.
+    if ex.get("taskB"):
+        return str(ex["taskB"]).strip()
+
     for k in ["explanation", "rationale", "justification"]:
         if k in ex and ex[k]:
             return str(ex[k]).strip()
@@ -111,11 +147,11 @@ def load_ecqa(split: str = "train") -> List[Dict]:
     for i, ex in enumerate(ds):
         question = _get_question(ex)
         choices = _get_choices(ex)
-        gold = _get_gold_label(ex)
+        gold = _get_gold_choice(ex, choices)
         expl = _get_explanation(ex)
 
         ex_id = None
-        for k in ["id", "idx", "question_id"]:
+        for k in ["q_no", "id", "idx", "question_id"]:
             if k in ex and ex[k] is not None and ex[k] != "":
                 ex_id = str(ex[k])
                 break

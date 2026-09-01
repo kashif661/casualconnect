@@ -1,10 +1,16 @@
-cat > data/knowledge_bank.txt << 'EOF'
 A cause generally happens before its effect.
-If X prevents Y, then removing X can increase Y.
-Cold temperatures reduce battery efficiency.
-Car batteries require sufficient charge to start the engine.
 Confounders can create correlations that are not causal.
 If an intervention do(X) is applied, it breaks the influence of X's usual causes.
 If two events share a common cause, changing one may not change the other.
-Mechanical systems may fail due to multiple interacting causes.
-EOF
+A mediator transmits some or all of a cause's effect to an outcome.
+Conditioning on a collider can create a spurious association between its causes.
+A backdoor path can create a non-causal association between treatment and outcome.
+Blocking all open backdoor paths is required for valid covariate adjustment.
+An intervention changes a variable externally rather than merely observing it.
+Counterfactual reasoning compares an observed outcome with an alternative intervention in the same causal model.
+Association alone does not establish causation.
+Temporal order is necessary but not sufficient evidence of causation.
+A direct causal effect does not pass through a mediator.
+A total causal effect includes both direct and mediated causal paths.
+Selection bias can arise when inclusion depends on both an exposure and an outcome.
+Randomization helps break associations between treatment and pre-treatment confounders.

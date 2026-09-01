@@ -9,7 +9,8 @@ from transformers import (
     AutoModelForCausalLM,
     TrainingArguments,
     Trainer,
-    DataCollatorForLanguageModeling,
+    DataCollatorForSeq2Seq,
+    set_seed,
 )
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 
@@ -50,25 +51,53 @@ class Config:
     lora_dropout: float = 0.05
 
 
-def build_chat_text(tokenizer, prompt: str, response: str) -> str:
-    """
-    Convert (prompt, response) into a single chat-formatted training string.
-    """
-    if not response:
-        response = "Final answer: (unknown)"
+def build_supervised_features(tokenizer, prompt: str, response: str, max_length: int):
+    """Tokenize a chat example and compute loss on the response only."""
+    if not response or not response.strip():
+        raise ValueError("Training examples must have a non-empty response")
 
-    messages = [
-        {"role": "user", "content": prompt},
-        {"role": "assistant", "content": response},
-    ]
-    # add_generation_prompt=False -> we include assistant answer in training text
-    return tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=False
+    prompt_messages = [{"role": "user", "content": prompt}]
+    full_messages = prompt_messages + [{"role": "assistant", "content": response}]
+    prompt_text = tokenizer.apply_chat_template(
+        prompt_messages, tokenize=False, add_generation_prompt=True
     )
+    full_text = tokenizer.apply_chat_template(
+        full_messages, tokenize=False, add_generation_prompt=False
+    )
+    prompt_ids = tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
+    full_ids = tokenizer(full_text, add_special_tokens=False)["input_ids"]
+
+    if full_ids[: len(prompt_ids)] != prompt_ids:
+        raise ValueError("Chat template prefix mismatch; cannot mask prompt safely")
+
+    response_ids = full_ids[len(prompt_ids) :]
+    if not response_ids:
+        raise ValueError("Assistant response produced no tokens")
+
+    if len(prompt_ids) + len(response_ids) > max_length:
+        # Preserve the instruction head, the query tail, and the final answer.
+        response_budget = min(len(response_ids), max_length // 2)
+        response_ids = response_ids[-response_budget:]
+        prompt_budget = max_length - len(response_ids)
+        head = min(256, prompt_budget // 3)
+        prompt_ids = prompt_ids[:head] + prompt_ids[-(prompt_budget - head) :]
+
+    input_ids = prompt_ids + response_ids
+    return {
+        "input_ids": input_ids,
+        "attention_mask": [1] * len(input_ids),
+        "labels": [-100] * len(prompt_ids) + response_ids.copy(),
+    }
 
 
 def main():
     cfg = Config()
+    if not torch.cuda.is_available():
+        raise RuntimeError("Qwen 7B 4-bit LoRA training requires a CUDA GPU")
+    set_seed(42)
+    training_dtype = (
+        torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    )
     os.makedirs(OUT_DIR, exist_ok=True)
 
     # --- Load datasets (jsonl) ---
@@ -79,13 +108,14 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(cfg.model_name, use_fast=True)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
 
     # --- Model (4bit) ---
     model = AutoModelForCausalLM.from_pretrained(
         cfg.model_name,
         device_map="auto",
         load_in_4bit=True,
-        torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+        torch_dtype=training_dtype,
     )
     model.config.use_cache = False
 
@@ -104,21 +134,23 @@ def main():
 
     # --- Tokenize ---
     def preprocess(ex):
-        text = build_chat_text(tokenizer, ex["prompt"], ex["response"])
-        out = tokenizer(
-            text,
-            truncation=True,
-            max_length=cfg.max_seq_len,
+        return build_supervised_features(
+            tokenizer,
+            ex["prompt"],
+            ex["response"],
+            cfg.max_seq_len,
         )
-        # Causal LM labels = input_ids
-        out["labels"] = out["input_ids"].copy()
-        return out
 
-    keep_cols = ["prompt", "response"]
-    ds_train = ds_train.map(preprocess, remove_columns=keep_cols)
-    ds_val   = ds_val.map(preprocess, remove_columns=keep_cols)
+    ds_train = ds_train.map(preprocess, remove_columns=ds_train.column_names)
+    ds_val = ds_val.map(preprocess, remove_columns=ds_val.column_names)
 
-    collator = DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False)
+    collator = DataCollatorForSeq2Seq(
+        tokenizer=tokenizer,
+        model=model,
+        padding=True,
+        label_pad_token_id=-100,
+        return_tensors="pt",
+    )
 
     # --- Training args (transformers-version compatible) ---
     common = dict(
@@ -135,8 +167,12 @@ def main():
         save_steps=cfg.save_steps,
         save_total_limit=2,
         report_to="none",
-        fp16=False,
-        bf16=torch.cuda.is_available(),
+        fp16=training_dtype == torch.float16,
+        bf16=training_dtype == torch.bfloat16,
+        seed=42,
+        data_seed=42,
+        gradient_checkpointing=True,
+        save_safetensors=True,
     )
 
     # Try eval strategies with backward compatibility
@@ -156,14 +192,17 @@ def main():
         except TypeError:
             args = TrainingArguments(**common)
 
-    trainer = Trainer(
+    trainer_kwargs = dict(
         model=model,
         args=args,
         train_dataset=ds_train,
         eval_dataset=ds_val,
         data_collator=collator,
-        tokenizer=tokenizer,
     )
+    try:
+        trainer = Trainer(**trainer_kwargs, processing_class=tokenizer)
+    except TypeError:
+        trainer = Trainer(**trainer_kwargs, tokenizer=tokenizer)
 
     trainer.train()
 
